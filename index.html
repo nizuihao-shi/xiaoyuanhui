@@ -425,7 +425,7 @@ async function connectDev(raw){
         message:'原文 '+raw+' → 设备编号 '+c,resp:'',ms:0});
       return;
     }
-    $('#devCard').style.display='none';
+    resetDevCard();
     toast('设备未上架或编号不对（试过 '+tried.join(' / ')+'），原文：'+raw.slice(0,30),3800);
     logAdd({time:new Date().toLocaleTimeString(),path:'设备登录',status:200,code:0,
       message:'原文：'+raw+'；试过：'+tried.join(','),resp:'',ms:0});
@@ -438,6 +438,14 @@ function showSuccess(code){
   $('#devPos').textContent='已连接，请在设备上按键出水';
   const bd=$('#devBadge');
   bd.className='badge ok'; bd.textContent='已连接';
+  $('#devKv').innerHTML='';
+}
+/* 切回扫码页时清掉上一次「已连接」的残留状态，避免旧设备号干扰新一次扫码 */
+function resetDevCard(){
+  $('#devCard').style.display='none';
+  $('#devCode').textContent='—';
+  $('#devPos').textContent='—';
+  const bd=$('#devBadge'); bd.className='badge'; bd.textContent='未知';
   $('#devKv').innerHTML='';
 }
 
@@ -465,6 +473,9 @@ async function startScan(){
     if(ph) ph.textContent='此环境无法调用相机';
     return;
   }
+  /* 复用同一 video 元素前先彻底复位：暂停、清旧流与源并 load()，
+     避免上一次解绑残留导致新流挂上后不派发 canplay/playing，解码循环起不来 */
+  try{ v.pause(); v.srcObject=null; v.removeAttribute('src'); v.load(); }catch(_){}
   scanning=true;
   lastScan=''; devConnected=false;
   try{
@@ -509,7 +520,7 @@ function setTab(m){
   $$('#seg b').forEach(x=>x.classList.toggle('on',x.dataset.m===m));
   $('#paneScan').style.display=m==='scan'?'block':'none';
   $('#paneBar').style.display=m==='bar'?'block':'none';
-  if(m==='scan'){ clearInterval(barTimer); startScan(); }
+  if(m==='scan'){ clearInterval(barTimer); resetDevCard(); startScan(); }
   else{ stopScan(); clearInterval(barTimer); refreshBar(); barTimer=setInterval(refreshBar,20000); }
 }
 $$('#seg b').forEach(el=>el.onclick=()=>setTab(el.dataset.m));
