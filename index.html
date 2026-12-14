@@ -388,6 +388,11 @@ function scanCandidates(raw){
   return out.slice(0,6);
 }
 
+/* 预检：抽出来的候选是否像设备编号（X+数字 / 纯数字 4-24 位）；不像则视为无关码，忽略该帧继续扫 */
+function looksLikeDevice(raw){
+  return scanCandidates(raw).some(c=>/^[Xx]?\d{4,24}$/.test(c));
+}
+
 /* 连接设备：照原版 H5「扫码用水」流程
    先 GET idbar/flush 取动态条形码，末位替换为 3（饮水通道）；
    再 POST 设备登录：编号长度 <15 走 /hardware/command/ctrl/login，
@@ -395,10 +400,12 @@ function scanCandidates(raw){
    返回 10000 即登录成功，在机器上按键出水即可，远程开阀接口在本校区未开放。 */
 async function connectDev(raw){
   raw=String(raw==null?'':raw).trim();
-  if(!raw) return toast('没识别到设备编号');
+  if(!raw){ scheduleRescan(); return toast('没识别到设备编号'); }
   const list=scanCandidates(raw);
+  if(!looksLikeDevice(raw)){ scheduleRescan(); return toast('未识别到设备码'); }
   loading(true);
-  const u=S.user||{}; const tried=[];
+  devConnected=false;
+  const u=S.user||{}; const tried=[]; let ok=false;
   try{
     const flush=await api(U.bar,{query:{customerId:u.customerId,areaId:u.areaId}});
     const rawBar=(flush&&(flush.idbar||flush.idBar))||'';
@@ -412,6 +419,7 @@ async function connectDev(raw){
         if(e.code===10005) continue;   // 该编号未上架，换下一个候选再试
         throw e;
       }
+      ok=true; devConnected=true;
       showSuccess(c);
       if(raw!==c) logAdd({time:new Date().toLocaleTimeString(),path:'设备登录',status:200,code:10000,
         message:'原文 '+raw+' → 设备编号 '+c,resp:'',ms:0});
@@ -422,7 +430,7 @@ async function connectDev(raw){
     logAdd({time:new Date().toLocaleTimeString(),path:'设备登录',status:200,code:0,
       message:'原文：'+raw+'；试过：'+tried.join(','),resp:'',ms:0});
   }catch(e){toast(e.message,2600);}
-  finally{loading(false);}
+  finally{loading(false); if(!ok) scheduleRescan();}
 }
 function showSuccess(code){
   $('#devCard').style.display='block';
@@ -434,7 +442,16 @@ function showSuccess(code){
 }
 
 /* ---------- 相机（内嵌取景，进扫码页即自动开） ---------- */
-let reader=null, scanning=false, barTimer=null;
+let reader=null, scanning=false, barTimer=null, reconnectTimer=null;
+let lastScan='', lastScanAt=0, devConnected=false;
+/* 连接失败后延迟自动重新打开相机（仍在扫码页时），成功连接则保持相机关闭 */
+function scheduleRescan(){
+  clearTimeout(reconnectTimer);
+  reconnectTimer=setTimeout(()=>{
+    if(scanning) return;
+    if(S.user && $('#paneScan').style.display!=='none') startScan();
+  },1500);
+}
 function stopScan(){
   try{ if(reader){reader.reset();reader=null;} }catch(_){}
   const v=$('#cam');
@@ -449,23 +466,32 @@ async function startScan(){
     return;
   }
   scanning=true;
+  lastScan=''; devConnected=false;
   try{
     if(ph){ph.style.display='grid';ph.textContent='正在打开相机…';}
     const finish=val=>{
       if(!scanning) return;
-      stopScan();
       if(!val){ if(ph){ph.style.display='grid';ph.textContent='没识别到编号，对准后重试';} return; }
+      const now=Date.now();
+      if(val===lastScan && now-lastScanAt<1500) return;   // 同一码 1.5s 内去重，避免连续触发
+      lastScan=val; lastScanAt=now;
+      if(!looksLikeDevice(val)){                          // 无关码：忽略该帧，继续取景
+        toast('未识别到设备码，继续对准',1200);
+        return;
+      }
+      stopScan();
       connectDev(val);
     };
-    if(window.ZXing&&ZXing.BrowserMultiFormatReader){
-      reader=new ZXing.BrowserMultiFormatReader();
+    const QrReader=window.ZXing&&ZXing.BrowserQRCodeReader;
+    if(QrReader){
+      reader=new QrReader();
       await reader.decodeFromConstraints({video:{facingMode:{ideal:'environment'}}},v,res=>{
         if(res){const t=typeof res.getText==='function'?res.getText():res.text; finish(t);}
       });
     }else if('BarcodeDetector' in window){
       const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
       v.srcObject=st;
-      const det=new BarcodeDetector({formats:['code_128','code_39','ean_13','qr_code','itf']});
+      const det=new BarcodeDetector({formats:['qr_code']});
       const tick=async()=>{ if(!scanning) return;
         try{const r=await det.detect(v); if(r&&r.length){finish(r[0].rawValue);return;}}catch(_){}
         requestAnimationFrame(tick); };
